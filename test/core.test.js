@@ -31,6 +31,161 @@ test('identify standard merchant URLs and reject unrelated routes/credentials', 
     assert.throws(() => core.target(address));
 });
 
+test('accept merchant white-label domains and e_course / H5 video routes', () => {
+  const custom = 'https://appdemo.h5.xet.pomoho.com';
+  const ecourse = core.target(custom + '/p/course/ecourse/course_demo?p=2');
+  assert.equal(ecourse.app, 'appdemo');
+  assert.equal(ecourse.kind, 'ecourse');
+  assert.equal(ecourse.id, 'course_demo');
+  assert.equal(ecourse.origin, custom);
+  assert.equal(ecourse.page, custom + '/p/course/ecourse/course_demo');
+  assert.equal(ecourse.selection, '2');
+  assert.equal(
+    core.target('https://appdemo.pc.xet.pomoho.com/p/t_pc/course_pc_detail/column/course_demo').kind,
+    'ecourse'
+  );
+  assert.equal(
+    core.target('https://appdemo.pc.xiaoe-tech.com/p/t_pc/course_pc_detail/column/course_demo').kind,
+    'ecourse'
+  );
+  const video = core.target(
+    custom + '/p/course/video/v_demo?course_id=course_demo&sub_course_id=sub_demo&token=skip#part'
+  );
+  assert.equal(video.kind, 'video');
+  assert.equal(video.id, 'v_demo');
+  assert.equal(video.courseId, 'course_demo');
+  assert.equal(video.sub, 'sub_demo');
+  assert.equal(video.page, custom + '/p/course/video/v_demo?course_id=course_demo&sub_course_id=sub_demo');
+  assert.equal(core.target(custom + '/p/course/video/v_demo?product_id=course_demo').courseId, 'course_demo');
+  for (const address of [
+    custom + '/p/course/video/v_demo',
+    custom + '/p/course/video/v_demo?course_id=course_demo&sub_course_id=bad%20sub',
+    'https://appdemo.evil.example/p/course/ecourse/course_demo',
+    'https://appdemo.h5.xet.pomoho.com/p/course/ecourse/course_demo/extra',
+  ])
+    assert.throws(() => core.target(address));
+  assert.equal(core.apiOrigin(ecourse, { apiHost: 'appdemo.h5.xet.pomoho.com' }), custom);
+  assert.equal(
+    core.apiOrigin(ecourse, { apiHost: 'https://appdemo.pc.xet.pomoho.com/' }),
+    'https://appdemo.pc.xet.pomoho.com'
+  );
+  for (const apiHost of [
+    'appother.h5.xet.pomoho.com',
+    'appdemo.h5.xet.pomoho.com.evil.example',
+    'https://appdemo.h5.xet.pomoho.com/path',
+  ])
+    assert.throws(() => core.apiOrigin(ecourse, { apiHost }));
+});
+
+test('e_course catalog reads sub-courses, chapter folders, pagination and deduplicates lessons', async () => {
+  const custom = 'https://appdemo.h5.xet.pomoho.com';
+  const ecourse = core.target(custom + '/p/course/ecourse/course_demo?p=1-2');
+  const ecourseSettings = { apiHost: 'appdemo.h5.xet.pomoho.com', cookie: 'ko_token=fixture-only' };
+  const requests = [];
+  const result = await core.catalog(ecourse, ecourseSettings, async (url, options) => {
+    requests.push({ path: new URL(url).pathname, body: Object.fromEntries(new URLSearchParams(options.body)) });
+    assert.equal(new URL(url).origin, custom);
+    assert.equal(options.headers.Cookie, 'ko_token=fixture-only');
+    assert.equal(options.headers.Origin, custom);
+    if (url.endsWith('e_course.sub.course.list/1.0.0'))
+      return reply([
+        { sub_course_id: 'sub_a', chapter_title: '热门子课' },
+        { sub_course_id: 'sub_b', chapter_title: '其它:课程?' },
+      ]);
+    assert.ok(url.endsWith('e_course.resource_catalog_list.get/1.0.0'));
+    const body = Object.fromEntries(new URLSearchParams(options.body));
+    assert.equal(body['bizData[app_id]'], 'appdemo');
+    assert.equal(body['bizData[course_id]'], 'course_demo');
+    assert.equal(body['bizData[page_size]'], '200');
+    assert.equal(body['bizData[order]'], 'asc');
+    assert.equal(body['bizData[is_display_auth_sections]'], '0');
+    if (body['bizData[sub_course_id]'] === 'sub_a' && body['bizData[p_id]'] === '0')
+      return reply({
+        total: 3,
+        list: [
+          { app_id: 'appdemo', resource_type: 0, resource_id: 'chap_a1', chapter_title: 'day01 入门' },
+          { resource_type: 3, resource_id: 'v_direct', resource_title: '直接视频' },
+          { resource_type: 0, resource_id: 'chap_a2', chapter_title: 'day02/进阶' },
+        ],
+      });
+    if (body['bizData[sub_course_id]'] === 'sub_a' && body['bizData[p_id]'] === 'chap_a1')
+      return reply({
+        total: 3,
+        list: [
+          { resource_type: 3, resource_id: 'v_a11', chapter_title: '01 第一节' },
+          { resource_type: 3, resource_id: 'v_a12', resource_title: '02 第二节' },
+          { resource_type: 1, resource_id: 'q_quiz', chapter_title: '测验' },
+        ],
+      });
+    if (body['bizData[sub_course_id]'] === 'sub_a' && body['bizData[p_id]'] === 'chap_a2')
+      return reply({
+        total: 2,
+        list: [
+          { resource_type: 3, resource_id: 'v_a21', resource_title: '03 第三节' },
+          { resource_type: 3, resource_id: 'v_a11', chapter_title: '重复的课时' },
+        ],
+      });
+    if (body['bizData[sub_course_id]'] === 'sub_b' && body['bizData[p_id]'] === '0')
+      return reply({
+        total: 1,
+        list: [{ resource_type: 0, resource_id: 'chap_b1', chapter_title: 'day01 其它' }],
+      });
+    if (body['bizData[sub_course_id]'] === 'sub_b' && body['bizData[p_id]'] === 'chap_b1')
+      return reply({
+        total: 1,
+        list: [{ resource_type: 3, resource_id: 'v_b11', resource_title: '01 其它课' }],
+      });
+    throw new Error('unexpected e_course catalog request: ' + JSON.stringify(body));
+  });
+  assert.equal(requests.length, 6);
+  assert.equal(requests[0].path, '/xe.course.business_go.avoidlogin.e_course.sub.course.list/1.0.0');
+  assert.deepEqual(
+    result.entries.map((entry) => [entry.id, entry.path, entry.title]),
+    [
+      ['v_a11', '01 热门子课/day01 入门', 'day01 入门 - 01 第一节'],
+      ['v_a12', '01 热门子课/day01 入门', 'day01 入门 - 02 第二节'],
+      ['v_direct', '01 热门子课', '直接视频'],
+      ['v_a21', '01 热门子课/day02_进阶', 'day02/进阶 - 03 第三节'],
+      ['v_b11', '02 其它_课程_/day01 其它', 'day01 其它 - 01 其它课'],
+    ]
+  );
+  assert.equal(result.entries[0].subTitle, '热门子课');
+  assert.equal(result.entries[0].chapterTitle, 'day01 入门');
+  assert.equal(result.entries[0].lessonTitle, '01 第一节');
+  assert.equal(result.entries[2].chapterTitle, '');
+  assert.equal(result.entries[0].product, 'course_demo');
+  assert.equal(result.entries[0].sub, 'sub_a');
+  assert.equal(result.skipped, 1);
+  for (const entry of result.entries)
+    for (const part of entry.path.split('/')) assert.ok(Buffer.byteLength(part, 'utf8') <= 80);
+});
+
+test('e_course playback uses bizData fields for the selected sub-course lesson', async () => {
+  const custom = 'https://appdemo.h5.xet.pomoho.com';
+  const ecourse = core.target(custom + '/p/course/ecourse/course_demo');
+  const media = await core.playback(
+    ecourse,
+    { id: 'v_a11', product: 'course_demo', sub: 'sub_a' },
+    { apiHost: 'appdemo.h5.xet.pomoho.com', cookie: 'ko_token=fixture-only' },
+    async (url, options) => {
+      assert.equal(url, custom + '/xe.course.business.video.detail_info.get/2.0.0');
+      assert.equal(options.headers['Content-Type'], 'application/x-www-form-urlencoded;charset=UTF-8');
+      assert.deepEqual(Object.fromEntries(new URLSearchParams(options.body)), {
+        'bizData[resource_id]': 'v_a11',
+        'bizData[product_id]': 'course_demo',
+        'bizData[opr_sys]': 'Win32',
+        'bizData[pack]': '',
+        'bizData[course_id]': 'course_demo',
+        'bizData[sub_course_id]': 'sub_a',
+        'bizData[app_id]': 'appdemo',
+      });
+      return reply({ video_urls: 'https://cdn.example/v_a11.mp4' });
+    }
+  );
+  assert.equal(media.url, 'https://cdn.example/v_a11.mp4');
+  assert.equal(media.extension, 'mp4');
+});
+
 test('Cookie/API host binding is exact; never automatically replay a shop Cookie to another shop', async () => {
   assert.equal(core.apiOrigin(course, settings), 'https://appdemo.pc.xiaoe-tech.com');
   assert.equal(

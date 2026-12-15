@@ -2,7 +2,7 @@
 
 在 Gopeed 中解析本人有权访问的小鹅通视频和专栏，勾选课时后下载。第一版沿用本地 `xet_rebuild` 工程中已整理的目录、视频详情和地址编码协议，使用 JavaScript 实现，不调用 Python、原软件或本机凭证文件。
 
-**当前版本：0.1.6。23 项自动化测试通过；用户已确认本店铺的解析、下载和课时名称命名正常。** 本地模拟接口测试不等于真实下载成功。
+**当前版本：0.1.7。28 项自动化测试通过；用户已确认本店铺的解析、下载和课时名称命名正常。** 本地模拟接口测试不等于真实下载成功。
 
 ## 本地安装
 
@@ -45,6 +45,24 @@ https://app5vfffdhz8371.pc.xiaoe-tech.com/p/t_pc/course_pc_detail/column/p_60f40
 
 解析顺序遵循接口的 `sort=desc`，不是按标题推断的教学顺序。播放地址容器中的常规清晰度依次尝试 original、fhd、hd、sd；编码列表按现有 Python 协议取最后一项，不保证它一定是最高画质。当前没有单独的画质切换设置。
 
+## 自定义店铺域名与 H5 e_course（0.1.7）
+
+0.1.7 起额外识别商家自定义店铺域名（`appxxx.h5.xet.pomoho.com`、`appxxx.pc.xet.pomoho.com` 等 `appxxx.xet.pomoho.com` 店铺）及以下 H5 e_course 路由：
+
+```text
+https://appxxx.h5.xet.pomoho.com/p/course/ecourse/course_...
+https://appxxx.pc.xet.pomoho.com/p/t_pc/course_pc_detail/column/course_...
+https://appxxx.h5.xet.pomoho.com/p/course/video/v_...?course_id=course_...&sub_course_id=subcourse_...
+```
+
+- 与标准域名一致，`登录店铺/API 域名` 必须与课程链接同 `app_id`，且 `Origin` 只能是配置的 API 主机；不会把 Cookie 发到其他域名。
+- `course_…` 的 e_course 使用 `e_course.sub.course.list`、`e_course.resource_catalog_list.get`、`e_course.course_detail.get` 的 `bizData` 表单接口，不使用 `column.items`；设置里的“目录/播放接口”对 e_course 不生效。
+- e_course 的 `onResolve` 只读取目录：先取子课程，再取每个子课程的大章（`p_id=0`）及章下课时（`p_id=章资源 ID`），每页 200 条、`order=asc`，校验同 `app_id`，跳过跨店铺/非视频条目，按资源 ID 去重。目录展开为 Gopeed 文件列表中的树形复选框：根目录是课程标题，下一级是 `NN 子课程名`，再下一级是章节名；直接挂在子课程或章节下的视频也可勾选。
+- 每个课时文件的 `path` 是对应的子课程/章节目录（各段按 Windows 规则清洗，单段限制 80 UTF-8 字节）；文件按整个目录中的顺序命名为 `NNN 课时标题.ts`。可在 Gopeed 文件列表里取消全选后，只勾选某个子课程或章节的复选框批量创建任务。H5 视频单节链接需要 `course_id`（或 `product_id`），可带 `sub_course_id`。
+- e_course 只在任务启动（`onStart`）时按课时请求 `video.detail_info` 并预检 HLS，不在创建任务时逐节解析；因此列表很快返回，`?p=1,3,5-8` 仍可按完整目录序号选择范围，且只对选中的课时发起播放详情请求。
+- 已知限制：目录阶段不预检每节 HLS 的真实分片格式，占位文件名统一用 `.ts`。Gopeed 扩展 API 没有改名接口；若 e_course 课时实际为 fMP4/MP4，`extension` 标签会在启动时更新，但文件名可能仍是 `.ts`，不要把 `.ts` 文件直接改名成 `.mp4` 当作 fMP4 使用。
+- 在 Gopeed 2.0.0-beta.4 实测一套含多个子课程的 e_course：创建任务后数秒内显示可展开的子课程/章节树，勾选其中一个章节即可批量下载。
+
 ## 视频格式和 HLS
 
 - 普通 MP4/M4V/WebM 保留原格式。
@@ -67,7 +85,7 @@ npm run build
 npm test
 ```
 
-`npm run build` 将 `src/core.js` 和 `src/index.js` 打包成没有 ESM import 的独立脚本。已用模拟 Gopeed 全局执行生产包，检查解析与任务事件。测试覆盖分页、同店铺子专栏、Cookie 主机绑定、地址混淆还原、HLS/媒体预检、单节失败隔离、文件命名、刷新和重试。
+`npm run build` 将 `src/core.js` 和 `src/index.js` 打包成没有 ESM import 的独立脚本。已用模拟 Gopeed 全局执行生产包，检查解析与任务事件。测试覆盖分页、同店铺子专栏、自定义域名 e_course 目录树与懒解析、Cookie 主机绑定、地址混淆还原、HLS/媒体预检、单节失败隔离、文件命名、刷新和重试。
 
 安装后的日志位于 Gopeed 数据目录 `storage/logs/extension.log`。接口返回空目录或 HTML 不会被视作成功下载。
 
@@ -86,3 +104,5 @@ npm test
 0.1.5：新任务按“001 课时名称.ts/mp4”命名，保留目录接口的课时标题和排序编号，不再添加资源ID前缀。资源ID仍保留在任务标签用于刷新播放地址。文件名遵守宿主100字节限制，过长标题截断，Windows不支持的字符替换为下划线。已下载文件不会自动改名；新建任务后生效。
 
 0.1.6：根据真实网页目录响应修正标题字段，优先读取 resource_title（新版 business_go 接口），再兼容 resource_name/title/name。避免文件名回退成资源ID。
+
+0.1.7：支持自定义店铺域名 `*.xet.pomoho.com` 与 H5 e_course 子课程/章节目录树；e_course 创建任务时只读目录并按子课程/章节生成文件路径，播放地址留到任务启动时逐节解析；新增 H5 单视频链接。标准专栏的解析流程不变。

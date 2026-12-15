@@ -2,7 +2,12 @@ const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
 const ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const SHOP = /^(app[a-z0-9]{1,64})\.(?:pc\.xiaoe-tech\.com|h5\.xiaoeknow\.com|h5\.xeknow\.com)$/;
+// 小鹅通商家自定义域名（xet 系列），例如 appxxxx.h5.xet.pomoho.com。
+const CUSTOM_SHOP = /^(app[a-z0-9]{1,64})\.(?:(?:h5|pc)\.)?xet\.pomoho\.com$/;
 const VIDEO = '/xe.course.business.video.detail_info.get/2.0.0';
+const ECATALOG = '/xe.course.business_go.avoidlogin.e_course.resource_catalog_list.get/1.0.0';
+const ESUB = '/xe.course.business_go.avoidlogin.e_course.sub.course.list/1.0.0';
+const EDETAIL = '/xe.course.business_go.avoidlogin.e_course.course_detail.get/1.0.0';
 
 function identifier(value) {
   if (typeof value !== 'string' || !ID.test(value)) throw new Error('课程或资源标识无效。');
@@ -16,18 +21,36 @@ export function target(raw) {
   } catch (_) {
     throw new Error('请输入完整的小鹅通 HTTPS 课程链接。');
   }
-  const host = SHOP.exec(url.hostname);
+  const host = SHOP.exec(url.hostname) || CUSTOM_SHOP.exec(url.hostname);
   const route = /^\/p\/t_pc\/course_pc_detail\/(column|video)\/([A-Za-z0-9_-]+)\/?$/.exec(url.pathname);
-  if (url.protocol !== 'https:' || url.username || url.password || url.port || !host || !route) {
-    throw new Error('目前支持小鹅通标准 PC/H5 店铺的 course_pc_detail/column 或 video 链接。');
+  const eRoute = /^\/p\/course\/ecourse\/([A-Za-z0-9_-]+)\/?$/.exec(url.pathname);
+  const hRoute = /^\/p\/course\/video\/([A-Za-z0-9_-]+)\/?$/.exec(url.pathname);
+  if (url.protocol !== 'https:' || url.username || url.password || url.port || !host || !(route || eRoute || hRoute)) {
+    throw new Error(
+      '目前支持小鹅通店铺的 course_pc_detail/(column|video)、e_course 课程（/p/course/ecourse/…）或视频（/p/course/video/…）链接。'
+    );
   }
+  const base = { app: host[1], origin: url.origin, selection: url.searchParams.get('p') };
+  // 小鹅通 e_course 也能用标准 PC 链接 /p/t_pc/course_pc_detail/column/course_... 打开；
+  // 普通 column_... 仍是专栏。course_ 前缀且 id 以 course_ 开头时按 e_course 解析。
+  if (route && route[1] === 'column' && identifier(route[2]).startsWith('course_'))
+    return { ...base, id: identifier(route[2]), kind: 'ecourse', page: url.origin + url.pathname };
+  if (route) return { ...base, id: identifier(route[2]), kind: route[1], page: url.origin + url.pathname };
+  if (eRoute) return { ...base, id: identifier(eRoute[1]), kind: 'ecourse', page: url.origin + url.pathname };
+  // H5 e_course 单节视频链接带 course_id / sub_course_id 查询参数；只保留解析所必需的参数，供刷新播放地址时复用。
+  const courseId = url.searchParams.get('course_id') || url.searchParams.get('product_id') || '';
+  if (!ID.test(courseId)) throw new Error('视频链接缺少有效的 course_id 参数。');
+  const sub = url.searchParams.get('sub_course_id') || '';
+  if (sub && !ID.test(sub)) throw new Error('视频链接的 sub_course_id 参数无效。');
+  const keep = new URLSearchParams({ course_id: courseId });
+  if (sub) keep.set('sub_course_id', sub);
   return {
-    app: host[1],
-    id: identifier(route[2]),
-    kind: route[1],
-    origin: url.origin,
-    page: url.origin + url.pathname,
-    selection: url.searchParams.get('p'),
+    ...base,
+    id: identifier(hRoute[1]),
+    kind: 'video',
+    courseId,
+    sub,
+    page: url.origin + url.pathname + '?' + keep.toString(),
   };
 }
 
@@ -40,6 +63,8 @@ export function apiOrigin(course, settings) {
   } catch (_) {
     throw new Error('API 域名无效。');
   }
+  const standard = SHOP.exec(url.hostname);
+  const custom = CUSTOM_SHOP.exec(url.hostname);
   if (
     url.protocol !== 'https:' ||
     url.username ||
@@ -48,9 +73,9 @@ export function apiOrigin(course, settings) {
     url.pathname !== '/' ||
     url.search ||
     url.hash ||
-    SHOP.exec(url.hostname)?.[1] !== course.app
+    !((standard && standard[1] === course.app) || (custom && custom[1] === course.app))
   ) {
-    throw new Error('API 域名必须是当前课程同一 app_id 的标准 HTTPS 店铺；不会向其他店铺发送 Cookie。');
+    throw new Error('API 域名必须是当前课程同一 app_id 的小鹅通 HTTPS 店铺域名；不会向其他店铺发送 Cookie。');
   }
   return url.origin;
 }
@@ -132,7 +157,9 @@ function kind(item) {
 }
 
 function title(item, fallback) {
-  return String(item.resource_title || item.resource_name || item.title || item.name || fallback)
+  return String(
+    item.resource_title || item.resource_name || item.chapter_title || item.title || item.name || fallback
+  )
     .replace(/[\x00-\x1f\x7f]/g, ' ')
     .trim()
     .slice(0, 300);
@@ -153,14 +180,221 @@ export function limits(settings) {
   return { maxPages, maxVideos };
 }
 
+function bizData(fields) {
+  const result = {};
+  for (const [key, value] of Object.entries(fields)) result[`bizData[${key}]`] = String(value);
+  return result;
+}
+
+// 文件夹名会自动用于 Windows 路径，因此同时去掉分隔符和结尾的点/空格。
+function pathPart(value, fallback, maxBytes = 80) {
+  let result = '';
+  let bytes = 0;
+  const text = String(value || '')
+    .replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[. ]+$/g, '');
+  for (const char of text) {
+    const size = encodeURIComponent(char).replace(/%[A-F\d]{2}/gi, 'x').length;
+    if (bytes + size > maxBytes) break;
+    result += char;
+    bytes += size;
+  }
+  result = result.replace(/[. ]+$/g, '');
+  return result && result !== '.' && result !== '..' ? result : fallback;
+}
+
+async function mapLimit(items, limit, worker) {
+  const results = new Array(items.length);
+  let next = 0;
+  async function run() {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await worker(items[index], index);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run));
+  return results;
+}
+
+// 读取 e_course 某层目录（p_id=0 为子课程下的大章，p_id=chapterId 为章节下的小节）。
+async function ecourseList(course, settings, fetcher, sub, pId, maxPages) {
+  const items = [],
+    seen = new Set();
+  let received = 0,
+    total = null,
+    completed = false;
+  const size = 200;
+  for (let page = 1; page <= maxPages; page++) {
+    const data = await post(
+      course,
+      settings,
+      fetcher,
+      ECATALOG,
+      bizData({
+        app_id: course.app,
+        resource_id: '',
+        course_id: course.id,
+        p_id: pId,
+        order: 'asc',
+        page,
+        page_size: size,
+        sub_course_id: sub,
+        is_display_auth_sections: 0,
+      })
+    );
+    if (!Array.isArray(data.list)) throw new Error('目录响应缺少课时列表。');
+    const value = data.total == null || data.total === '' ? null : Number(data.total);
+    if (value !== null && (!Number.isSafeInteger(value) || value < 0)) throw new Error('目录总数无效。');
+    if (value !== null) total = value;
+    let added = 0;
+    for (const item of data.list) {
+      if (!item || typeof item !== 'object') {
+        items.push(item);
+        continue;
+      }
+      const key = JSON.stringify([
+        item.resource_id ?? '',
+        item.chapter_id ?? '',
+        item.resource_type ?? '',
+        item.chapter_type ?? '',
+      ]);
+      if (!seen.has(key)) {
+        seen.add(key);
+        items.push(item);
+        added++;
+      }
+    }
+    if (data.list.length && !added) throw new Error('目录接口重复返回同一页，已停止。');
+    received += added;
+    if ((total !== null && received >= total) || (total === null && data.list.length < size)) {
+      completed = true;
+      break;
+    }
+    if (!data.list.length || data.list.length < size) throw new Error('目录返回不完整，未当成整套课程。');
+  }
+  if (!completed) throw new Error('目录页数达到上限，结果尚未完整。');
+  return items;
+}
+
+// 小鹅通 H5 e_course（分多个子课程、每章多个小节）目录。
+export async function ecourseCatalog(course, settings, fetcher, maxPages, maxVideos) {
+  const first = await post(
+    course,
+    settings,
+    fetcher,
+    ESUB,
+    bizData({ app_id: course.app, course_id: course.id })
+  );
+  const subs = Array.isArray(first) ? first : Array.isArray(first.list) ? first.list : [];
+  if (!subs.length) subs.push({ sub_course_id: '', chapter_title: '' });
+  const entries = [],
+    videos = new Set();
+  let skipped = 0,
+    subIndex = 0;
+  function addVideo(item, sub, subTitle, chapterTitle, folder) {
+    if (item.app_id && item.app_id !== course.app) {
+      skipped++;
+      return;
+    }
+    const id = item.resource_id;
+    if (typeof id !== 'string' || !ID.test(id)) throw new Error('目录含有无效资源标识。');
+    if (videos.has(id)) return;
+    videos.add(id);
+    entries.push({
+      id,
+      product: course.id,
+      sub,
+      title: [chapterTitle, title(item, id)].filter(Boolean).join(' - '),
+      column: sub,
+      subTitle,
+      chapterTitle,
+      lessonTitle: title(item, id),
+      path: folder,
+    });
+    if (entries.length > maxVideos) throw new Error('视频数量超过设置上限，未将部分目录当成完整目录。');
+  }
+  for (const subItem of subs) {
+    if (!subItem || typeof subItem !== 'object') {
+      skipped++;
+      continue;
+    }
+    if (subItem.app_id && subItem.app_id !== course.app) {
+      skipped++;
+      continue;
+    }
+    const sub = String(subItem.sub_course_id || '');
+    if (sub && !ID.test(sub)) throw new Error('子课程标识无效。');
+    subIndex++;
+    const subTitle = title(subItem, sub || `子课程${subIndex}`);
+    const subDir = `${String(subIndex).padStart(2, '0')} ${pathPart(subTitle, '未命名子课程')}`;
+    const top = await ecourseList(course, settings, fetcher, sub, '0', maxPages);
+    const plans = [];
+    for (const chapter of top) {
+      if (!chapter || typeof chapter !== 'object') {
+        skipped++;
+        continue;
+      }
+      if (chapter.app_id && chapter.app_id !== course.app) {
+        skipped++;
+        continue;
+      }
+      const type = kind(chapter);
+      if (type === 'video') {
+        plans.push({ direct: true, chapter });
+        continue;
+      }
+      const chapterId = String(chapter.resource_id || chapter.chapter_id || '');
+      if (!ID.test(chapterId)) {
+        skipped++;
+        continue;
+      }
+      const chapterTitle = title(chapter, chapterId);
+      let lessons = Array.isArray(chapter.children) && chapter.children.length ? chapter.children : null;
+      plans.push({
+        direct: false,
+        chapterId,
+        chapterTitle,
+        cached: lessons,
+        folder: `${subDir}/${pathPart(chapterTitle, '未命名章节')}`,
+      });
+    }
+    // 课时请求按章并发，减少整套课程等待目录的时间；结果仍按原目录顺序写入。
+    const lessonsPerPlan = await mapLimit(plans, 6, async (plan) => {
+      if (plan.direct) return null;
+      if (plan.cached) return plan.cached;
+      return await ecourseList(course, settings, fetcher, sub, plan.chapterId, maxPages);
+    });
+    for (let i = 0; i < plans.length; i++) {
+      const plan = plans[i];
+      if (plan.direct) {
+        addVideo(plan.chapter, sub, subTitle, '', subDir);
+        continue;
+      }
+      for (const lesson of lessonsPerPlan[i]) {
+        if (!lesson || typeof lesson !== 'object') {
+          skipped++;
+          continue;
+        }
+        if (kind(lesson) === 'video') addVideo(lesson, sub, subTitle, plan.chapterTitle, plan.folder);
+        else skipped++;
+      }
+    }
+  }
+  if (!entries.length) throw new Error('目录未取得视频，请检查店铺 Cookie、接口适配器或课程类型。');
+  return { title: course.id, entries, skipped };
+}
+
 export async function catalog(course, settings, fetcher) {
   const { maxPages, maxVideos } = limits(settings);
   if (course.kind === 'video')
     return {
       title: course.id,
-      entries: [{ id: course.id, product: '', title: course.id }],
+      entries: [{ id: course.id, product: course.courseId || '', sub: course.sub || '', title: course.id }],
       skipped: 0,
     };
+  if (course.kind === 'ecourse') return ecourseCatalog(course, settings, fetcher, maxPages, maxVideos);
   const adapter = settings.adapter || 'original';
   if (!['original', 'pc', 'web'].includes(adapter)) throw new Error('接口适配器无效。');
   const queue = [course.id],
@@ -274,6 +508,21 @@ export async function catalog(course, settings, fetcher) {
 }
 
 export async function courseTitle(course, settings, fetcher) {
+  if (course.kind === 'ecourse') {
+    try {
+      const data = await post(
+        course,
+        settings,
+        fetcher,
+        EDETAIL,
+        bizData({ app_id: course.app, course_id: course.id })
+      );
+      const name = data.course_Info && typeof data.course_Info.title === 'string' ? data.course_Info.title.trim() : '';
+      if (name) return name.slice(0, 300);
+    } catch (_) {
+      /* fall back to the generic course info endpoint */
+    }
+  }
   try {
     const data = await post(course, settings, fetcher, '/xe.course.business.core.info.get/2.0.0', {
       resource_id: course.id,
@@ -397,7 +646,17 @@ export function plainMedia(container) {
 export async function playback(course, entry, settings, fetcher) {
   const adapter = settings.adapter || 'original';
   const fields =
-    adapter === 'original'
+    course.kind === 'ecourse' || course.courseId
+      ? bizData({
+          resource_id: identifier(entry.id),
+          product_id: entry.product ? identifier(entry.product) : identifier(course.courseId || course.id),
+          opr_sys: 'Win32',
+          pack: '',
+          course_id: identifier(course.courseId || course.id),
+          sub_course_id: entry.sub || course.sub || '',
+          app_id: course.app,
+        })
+      : adapter === 'original'
       ? {
           'bizData[resource_id]': identifier(entry.id),
           'bizData[product_id]': entry.product ? identifier(entry.product) : '',

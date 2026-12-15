@@ -39,7 +39,47 @@ gopeed.events.onResolve(
     const catalog = await core.catalog(course, gopeed.settings, fetch);
     const entries = core.select(catalog.entries, course.selection);
     gopeed.logger.info?.(`小鹅通目录读取完成：共 ${catalog.entries.length} 节，本次解析 ${entries.length} 节。`);
-    const deadline = Date.now() + 120000;
+    if (course.kind === 'ecourse') {
+      // 先返回完整的子课程/章节目录树；每节课的播放地址在任务启动（onStart）时才解析，
+      // 这样创建任务时不必等整套课程逐节请求播放接口。
+      // Gopeed 按 URL 后缀选择下载器，占位 .m3u8 只用于选中原生 HLS 下载器，不会真正请求。
+      const files = entries.map((entry) => {
+        const order = catalog.entries.indexOf(entry) + 1;
+        return {
+          name: core.filename(
+            entry.id,
+            `${String(order).padStart(3, '0')} ${entry.lessonTitle || entry.title}`,
+            'ts'
+          ),
+          path: entry.path || '',
+          req: {
+            url: `https://xiaoe-pending.invalid/${encodeURIComponent(entry.id)}.m3u8`,
+            rawUrl: ctx.req.url,
+            labels: {
+              [gopeed.info.identity]: '1',
+              type: 'xiaoe-video',
+              course: course.page,
+              resource: entry.id,
+              product: entry.product || '',
+              courseId: course.courseId || '',
+              subcourse: entry.sub || course.sub || '',
+              kind: 'hls',
+              extension: 'ts',
+              pending: '1',
+            },
+            extra: { header: core.mediaHeaders() },
+          },
+        };
+      });
+      gopeed.logger.info?.(`小鹅通课程列表已生成：${files.length} 节，按子课程、章节分层。`);
+      ctx.res = {
+        name: await core.courseTitle(course, gopeed.settings, fetch),
+        files,
+        range: false,
+      };
+      return;
+    }
+    const deadline = Date.now() + 30 * 60 * 1000;
     let consecutiveFailures = 0;
     const files = [],
       failed = [];
@@ -47,7 +87,7 @@ gopeed.events.onResolve(
     if (!Number.isInteger(workers) || workers < 1 || workers > 4) throw new Error('解析并发数应为 1–4。');
     for (let offset = 0; offset < entries.length; offset += workers) {
       if (Date.now() >= deadline)
-        throw new Error('播放信息解析超过两分钟，已停止；请在课程链接添加 p=1 或按范围分批解析。');
+        throw new Error('播放信息解析超过 30 分钟，已停止；请在课程链接添加 p=1 或按范围分批解析。');
       const batch = entries.slice(offset, offset + workers);
       // Wait for the whole bounded batch; results retain catalog order even
       // when the network finishes lessons in a different order.
@@ -74,6 +114,8 @@ gopeed.events.onResolve(
             course: course.page,
             resource: entry.id,
             product: entry.product || '',
+            courseId: course.courseId || '',
+            subcourse: entry.sub || course.sub || '',
             kind: media.kind,
             extension: media.extension,
           };
@@ -111,12 +153,19 @@ async function refresh(task) {
     labels = req.labels;
   if (labels.type !== 'xiaoe-video') return;
   const course = core.target(labels.course);
+  if (labels.courseId) course.courseId = labels.courseId;
   const media = await prepare(course, {
     id: labels.resource,
     product: labels.product,
+    sub: labels.subcourse || '',
   });
-  if (media.kind !== labels.kind || media.extension !== labels.extension)
+  if (labels.pending === '1') {
+    if (media.kind !== 'hls') throw new Error('该课时不是 HLS 流，请重新创建该课时任务。');
+    if (media.extension !== labels.extension) await req.putLabel('extension', media.extension);
+    await req.putLabel('pending', '0');
+  } else if (media.kind !== labels.kind || media.extension !== labels.extension) {
     throw new Error('媒体格式已变化，请重新创建该课时任务。');
+  }
   await req.setUrl(media.url);
 }
 

@@ -6,6 +6,7 @@ import * as core from '../src/core.js';
 
 const entry = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8').replace(/^import .*;\r?\n/, '');
 const url = 'https://appdemo.pc.xiaoe-tech.com/p/t_pc/course_pc_detail/column/p_demo';
+const ecourseUrl = 'https://appdemo.h5.xet.pomoho.com/p/course/ecourse/course_demo';
 
 function setup({
   fail = false,
@@ -43,7 +44,27 @@ function setup({
       };
     const body = new URLSearchParams(options.body);
     let data;
-    if (address.includes('core.info')) data = { resource_id: 'p_demo', resource_name: '测试课程' };
+    if (address.includes('e_course.sub.course.list'))
+      data = [{ sub_course_id: 'sub_a', chapter_title: '子课A' }];
+    else if (address.includes('e_course.course_detail'))
+      data = { course_Info: { title: '测试训练营' } };
+    else if (address.includes('e_course.resource_catalog_list')) {
+      const pId = body.get('bizData[p_id]');
+      if (pId === '0')
+        data = {
+          total: 1,
+          list: [{ resource_type: 0, resource_id: 'chap_a1', chapter_title: '章节一' }],
+        };
+      else if (pId === 'chap_a1')
+        data = {
+          total: 2,
+          list: [
+            { resource_type: 3, resource_id: 'v_e1', chapter_title: '第一课' },
+            { resource_type: 3, resource_id: 'v_e2', resource_title: '第二课' },
+          ],
+        };
+      else throw new Error('unexpected e_course catalog p_id: ' + pId);
+    } else if (address.includes('core.info')) data = { resource_id: 'p_demo', resource_name: '测试课程' };
     else if (address.includes('column.items'))
       data = {
         list: Array.from({ length: parts }, (_, i) => i + 1).map((n) => ({
@@ -131,6 +152,54 @@ test('extension lists lesson files and refreshes only the selected task on start
   await h.handlers.start({ task });
   assert.notEqual(task.meta.req.url, original);
   assert.ok(h.calls.at(-1).options.body.includes('v_2'));
+});
+
+test('e_course resolves a lazy sub-course/chapter tree and refreshes each lesson on start', async () => {
+  const h = setup({ hls: true });
+  h.gopeed.settings.apiHost = 'appdemo.h5.xet.pomoho.com';
+  const ctx = { req: { url: ecourseUrl } };
+  await h.handlers.resolve(ctx);
+  assert.equal(ctx.res.name, '测试训练营');
+  assert.equal(ctx.res.range, false);
+  assert.equal(ctx.res.files.length, 2);
+  assert.equal(h.calls.some((call) => call.address.includes('video.detail_info')), false);
+  assert.equal(h.calls.filter((call) => call.address.endsWith('.m3u8')).length, 0);
+  assert.deepEqual(
+    ctx.res.files.map((file) => [file.name, file.path]),
+    [
+      ['001 第一课.ts', '01 子课A/章节一'],
+      ['002 第二课.ts', '01 子课A/章节一'],
+    ]
+  );
+  for (const file of ctx.res.files) {
+    assert.equal(file.req.labels.pending, '1');
+    assert.equal(file.req.labels.extension, 'ts');
+    assert.equal(file.req.labels.kind, 'hls');
+    assert.equal(file.req.labels.subcourse, 'sub_a');
+    assert.match(file.req.url, /^https:\/\/xiaoe-pending\.invalid\//);
+    assert.equal(file.req.extra.header.Cookie, undefined);
+  }
+  const task = h.task(ctx.res.files[0]);
+  const before = h.calls.length;
+  await h.handlers.start({ task });
+  assert.equal(task.meta.req.labels.pending, '0');
+  assert.equal(task.meta.req.labels.extension, 'ts');
+  assert.equal(task.meta.req.url, 'https://cdn.example/v_e1.m3u8');
+  assert.equal(h.calls.length, before + 2);
+  assert.ok(h.calls[before].options.body.includes('v_e1'));
+  assert.ok(h.calls[before].address.includes('video.detail_info'));
+  assert.ok(h.calls[before + 1].address.endsWith('.m3u8'));
+});
+
+test('e_course honours p selection without resolving unselected lessons', async () => {
+  const h = setup({ hls: true });
+  h.gopeed.settings.apiHost = 'appdemo.h5.xet.pomoho.com';
+  const ctx = { req: { url: ecourseUrl + '?p=2' } };
+  await h.handlers.resolve(ctx);
+  assert.equal(ctx.res.files.length, 1);
+  assert.equal(ctx.res.files[0].name, '002 第二课.ts');
+  assert.equal(ctx.res.files[0].path, '01 子课A/章节一');
+  assert.equal(h.calls.some((call) => call.address.includes('video.detail_info')), false);
 });
 
 test('one failed lesson does not hide remaining valid videos', async () => {

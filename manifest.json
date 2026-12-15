@@ -3,13 +3,13 @@
   "author": "ufobugs",
   "title": "小鹅通课程",
   "description": "下载本人有权访问的小鹅通专栏和视频，支持课时选择及 Gopeed 原生 HLS",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "icon": "icon.svg",
   "scripts": [
     {
       "event": "onResolve",
       "match": {
-        "urls": ["https://*.pc.xiaoe-tech.com/*", "https://*.h5.xiaoeknow.com/*", "https://*.h5.xeknow.com/*"]
+        "urls": ["https://*.pc.xiaoe-tech.com/*", "https://*.h5.xiaoeknow.com/*", "https://*.h5.xeknow.com/*", "https://*.h5.xet.pomoho.com/*", "https://*.pc.xet.pomoho.com/*", "https://*.xet.pomoho.com/*"]
       },
       "entry": "dist/index.js"
     },
@@ -34,7 +34,7 @@
       "title": "登录店铺/API 域名",
       "type": "string",
       "value": "",
-      "description": "填写获取 Cookie 的实际店铺 API 域名，如 appxxx.pc.xiaoe-tech.com。必须与课程属于同一 app_id，Cookie 仅发给此主机。"
+      "description": "填写获取 Cookie 的实际店铺 API 域名，如 appxxx.pc.xiaoe-tech.com 或商家自定义店铺域名 appxxx.h5.xet.pomoho.com。必须与课程属于同一 app_id，Cookie 仅发给此主机。"
     },
     {
       "name": "cookie",
